@@ -10,7 +10,9 @@ const server = http.createServer((req, res) => {
 
 const wss = new WebSocket.Server({ server });
 
+// Friends rooms: Map<roomCode, Set<WebSocket>>
 const rooms = new Map();
+// Online matchmaking queue: Array<{ ws, id, targetCount }>
 let onlineQueue = [];
 
 function broadcastToRoom(roomCode, rawText, senderWs) {
@@ -23,11 +25,12 @@ function broadcastToRoom(roomCode, rawText, senderWs) {
   }
 }
 
-function tryMatchOnlinePlayers() {
+function tryMatchOnlinePlayers(targetSize) {
   onlineQueue = onlineQueue.filter((p) => p.ws.readyState === WebSocket.OPEN);
-  while (onlineQueue.length >= 2) {
-    const takeCount = Math.min(4, onlineQueue.length);
-    const matched = onlineQueue.splice(0, takeCount);
+  const group = onlineQueue.filter((p) => p.targetCount === targetSize);
+  while (group.length >= targetSize) {
+    const matched = group.splice(0, targetSize);
+    onlineQueue = onlineQueue.filter((p) => !matched.includes(p));
     const autoRoom = "ONLINE-" + Math.floor(100000 + Math.random() * 900000);
     const slotIds = matched.map((p) => p.id);
 
@@ -63,15 +66,18 @@ wss.on("connection", (ws) => {
 
     const type = String(msg.type || "");
 
+    // Separate Online Matchmaking flow (does not touch Friends rooms)
     if (type === "online_queue") {
       const pid = Number(msg.sender_id || 0);
+      const targetSize = [2, 4].includes(Number(msg.player_count)) ? Number(msg.player_count) : 2;
       if (!pid) return;
       onlineQueue = onlineQueue.filter((p) => p.id !== pid && p.ws.readyState === WebSocket.OPEN);
-      onlineQueue.push({ ws, id: pid });
-      tryMatchOnlinePlayers();
+      onlineQueue.push({ ws, id: pid, targetCount: targetSize });
+      tryMatchOnlinePlayers(targetSize);
       return;
     }
 
+    // Friends Room & In-Game Sync flow
     const roomCode = String(msg.room || "").trim();
     if (!roomCode) return;
 
