@@ -18,9 +18,9 @@ function getActiveColorsForCount(playerCount, hostColor) {
 function serializeRoster(room) {
 	return room.activeColors.map((color) => {
 		const seat = room.seats.get(color) || {
-			name: `Friend (${color.toUpperCase()})`,
-			avatar: "😎",
-			flag: "IN",
+			name: "Waiting",
+			avatar: "⏳",
+			flag: "Waiting",
 			token_skin: "default",
 			dice_skin: "default_die",
 			connected: false,
@@ -173,10 +173,15 @@ wss.on("connection", (ws) => {
 			case "start_game": {
 				const room = rooms.get(String(msg.room_code || ws.meta.roomCode || ""));
 				if (!room) return;
+				if (msg.player_count) {
+					room.playerCount = Math.max(2, Math.min(4, Number(msg.player_count)));
+					room.activeColors = getActiveColorsForCount(room.playerCount, room.hostColor);
+				}
 				room.started = true;
 				const payload = JSON.stringify({
 					type: "game_started",
 					room_code: room.code,
+					player_count: room.playerCount,
 					roster: serializeRoster(room)
 				});
 				for (const client of room.clients) {
