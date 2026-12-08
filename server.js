@@ -2,9 +2,9 @@ const http = require("http");
 const { WebSocketServer } = require("ws");
 
 const PORT = process.env.PORT || 8080;
-const ALL_COLORS = ["blue", "red", "green", "yellow"];
+const ALL_COLORS = ["red", "green", "yellow", "blue"];
 
-const rooms = new Map(); // roomCode -> roomObject
+const rooms = new Map();
 
 function getActiveColorsForCount(playerCount, hostColor) {
 	const count = Math.max(2, Math.min(4, Number(playerCount) || 2));
@@ -51,13 +51,18 @@ function broadcast(room, payload, excludeWs = null) {
 }
 
 function broadcastRoomState(room) {
-	broadcast(room, {
+	const raw = JSON.stringify({
 		type: "room_state",
 		room_code: room.code,
 		player_count: room.playerCount,
 		started: room.started,
 		roster: serializeRoster(room)
 	});
+	for (const client of room.clients) {
+		if (client.readyState === 1) {
+			client.send(raw);
+		}
+	}
 }
 
 const server = http.createServer((req, res) => {
@@ -169,11 +174,16 @@ wss.on("connection", (ws) => {
 				const room = rooms.get(String(msg.room_code || ws.meta.roomCode || ""));
 				if (!room) return;
 				room.started = true;
-				broadcast(room, {
+				const payload = JSON.stringify({
 					type: "game_started",
 					room_code: room.code,
 					roster: serializeRoster(room)
 				});
+				for (const client of room.clients) {
+					if (client.readyState === 1) {
+						client.send(payload);
+					}
+				}
 				break;
 			}
 
@@ -182,7 +192,7 @@ wss.on("connection", (ws) => {
 				if (!room) return;
 				broadcast(room, {
 					type: "dice_rolled",
-					color: ws.meta.color,
+					color: String(msg.color || ws.meta.color || ""),
 					roll: Number(msg.roll) || 1
 				}, ws);
 				break;
@@ -193,7 +203,7 @@ wss.on("connection", (ws) => {
 				if (!room) return;
 				broadcast(room, {
 					type: "token_moved",
-					color: ws.meta.color,
+					color: String(msg.color || ws.meta.color || ""),
 					token_idx: Number(msg.token_idx) || 0
 				}, ws);
 				break;
@@ -216,28 +226,29 @@ wss.on("connection", (ws) => {
 				break;
 			}
 
-			case "reaction": {
+			case "social": {
 				const room = rooms.get(String(msg.room_code || ws.meta.roomCode || ""));
 				if (!room) return;
 				broadcast(room, {
-					type: "reaction",
+					type: "social",
 					color: String(msg.color || ws.meta.color || ""),
-					emoji: String(msg.emoji || "👏")
-				});
+					kind: String(msg.kind || "emoji"),
+					content: String(msg.content || "")
+				}, ws);
 				break;
 			}
 
-			case "leave_room": {
+			case "player_exited": {
 				const room = rooms.get(String(msg.room_code || ws.meta.roomCode || ""));
 				if (!room) return;
 				const col = String(msg.color || ws.meta.color || "");
 				const seat = room.seats.get(col);
 				if (seat) {
 					seat.connected = false;
-					seat.is_bot_takeover = true;
+					seat.is_bot_takeover = false;
 				}
 				room.clients.delete(ws);
-				broadcast(room, { type: "player_disconnected", color: col });
+				broadcast(room, { type: "player_exited", color: col });
 				broadcastRoomState(room);
 				break;
 			}
@@ -253,8 +264,8 @@ wss.on("connection", (ws) => {
 		if (color && room.seats.has(color)) {
 			const seat = room.seats.get(color);
 			seat.connected = false;
-			seat.is_bot_takeover = true;
-			broadcast(room, { type: "player_disconnected", color });
+			seat.is_bot_takeover = false;
+			broadcast(room, { type: "player_exited", color });
 			broadcastRoomState(room);
 		}
 		if (room.clients.size === 0) {
