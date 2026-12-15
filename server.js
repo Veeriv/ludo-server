@@ -19,7 +19,7 @@ const wss = new WebSocketServer({ server });
 
 // Key: `${playerCount}:${entryCoins}` -> Array of waiting client states
 const waitingQueues = new Map();
-// roomId -> { id, playerCount, entryCoins, colors, clients: [] }
+// roomId -> { id, playerCount, entryCoins, colors, seats, clients: [] }
 const rooms = new Map();
 // clientId -> clientState
 const clients = new Map();
@@ -83,7 +83,9 @@ function tryMatchmake(client) {
 
     const roomId = "room_" + crypto.randomBytes(4).toString("hex");
     const colors =
-      client.playerCount === 2 ? SEAT_COLORS_2P.slice(0, 2) : SEAT_COLORS_4P.slice(0, client.playerCount);
+      client.playerCount === 2
+        ? SEAT_COLORS_2P.slice(0, 2)
+        : SEAT_COLORS_4P.slice(0, client.playerCount);
 
     const seats = {};
     matched.forEach((m, idx) => {
@@ -216,7 +218,6 @@ wss.on("connection", (ws) => {
         emoji: String(msg.emoji || "").slice(0, 16)
       });
       return;
-    }
     }
 
     if (
