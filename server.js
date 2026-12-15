@@ -196,15 +196,27 @@ wss.on("connection", (ws) => {
     const room = client.roomId ? rooms.get(client.roomId) : null;
     if (!room) return;
 
-    if (msg.type === "chat_message" || msg.type === "quick_chat" || msg.type === "quick_emoji") {
+    if (msg.type === "chat_message") {
+      broadcastRoom(room, {
+        type: "chat_message",
+        fromColor: client.seatColor,
+        fromName: client.playerName,
+        text: String(msg.text || "").slice(0, 120)
+      });
+      return;
+    }
+
+    if (msg.type === "quick_chat" || msg.type === "quick_emoji") {
       broadcastRoom(room, {
         type: msg.type,
         fromColor: client.seatColor,
         fromName: client.playerName,
+        targetColor: String(msg.targetColor || ""),
         text: String(msg.text || "").slice(0, 120),
         emoji: String(msg.emoji || "").slice(0, 16)
       });
       return;
+    }
     }
 
     if (
