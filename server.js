@@ -62,11 +62,16 @@ function tryMatchmake(client) {
   const key = queueKey(client.playerCount, client.entryCoins);
   const queue = waitingQueues.get(key) || [];
 
-  // Avoid duplicate entry
-  if (!queue.some((c) => c.id === client.id)) {
+  const existingIdx = queue.findIndex((c) => c.id === client.id);
+  if (existingIdx >= 0) {
+    queue[existingIdx] = client;
+  } else {
     queue.push(client);
   }
   client.queueKey = key;
+  waitingQueues.set(key, queue);
+
+  console.log(`[QUEUE ${key}] waiting=${queue.length}/${client.playerCount} client=${client.id}`);
 
   if (queue.length >= client.playerCount) {
     const matched = queue.splice(0, client.playerCount);
