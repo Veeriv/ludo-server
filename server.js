@@ -25,7 +25,7 @@ const server = http.createServer((req, res) => {
         `<body style="font-family:sans-serif;background:#0b1930;color:#fff;text-align:center;padding:36px;">` +
         `<h2>Ludo Friends Room Invite</h2>` +
         `<p>Room Code: <strong style="color:#ffd84d;font-size:24px;">${codeParam || "N/A"}</strong></p>` +
-        `<p>Open <strong>Ludo Royals</strong> &rarr; <strong>FRIENDS</strong> &rarr; <strong>JOIN ROOM</strong> and enter code <strong>${codeParam}</strong>.</p>` +
+        `<p>Open <strong>Ludo Royals</strong> → <strong>FRIENDS</strong> → <strong>JOIN ROOM</strong> and enter code <strong>${codeParam}</strong>.</p>` +
         `</body></html>`
     );
     return;
@@ -43,6 +43,10 @@ const clients = new Map();
 
 const SEAT_COLORS_2P = ["blue", "green"];
 const SEAT_COLORS_4P = ["blue", "red", "green", "yellow"];
+const OPPOSITE_PAIRS_2P = [
+  ["red", "yellow"],
+  ["green", "blue"]
+];
 
 function queueKey(playerCount, entryCoins) {
   return `${Number(playerCount)}:${Number(entryCoins)}`;
@@ -177,7 +181,7 @@ function leaveRoom(client) {
   }
 }
 
-// --- Friends Mode State (Room Code Only, 4 Slots, Host Start >= 2P) ---
+// --- Friends Mode State (Opposite Homes for 2P, Max 4 Slots, Host Start >= 2P) ---
 const friendsRooms = new Map();
 
 function generateFriendsCode() {
@@ -196,14 +200,21 @@ function normalizeRoomCodeInput(raw) {
   return lastPart.toUpperCase();
 }
 
-function getFriendsColorsForCount(count) {
-  const n = Math.max(2, Math.min(FRIENDS_MAX_PLAYERS, Number(count) || 2));
-  return SEAT_COLORS_4P.slice(0, n);
+function computeFriendsColors(fRoom) {
+  const count = fRoom.clients.length;
+  if (count <= 2) {
+    if (!fRoom.twoPlayerOppositePair) {
+      const pairIdx = crypto.randomInt(0, OPPOSITE_PAIRS_2P.length);
+      fRoom.twoPlayerOppositePair = OPPOSITE_PAIRS_2P[pairIdx].slice();
+    }
+    return fRoom.twoPlayerOppositePair.slice(0, Math.max(1, count));
+  }
+  return SEAT_COLORS_4P.slice(0, Math.min(FRIENDS_MAX_PLAYERS, count));
 }
 
 function buildFriendsSeatSnapshot(fRoom) {
   const seats = {};
-  const colors = getFriendsColorsForCount(Math.max(2, fRoom.clients.length));
+  const colors = computeFriendsColors(fRoom);
   fRoom.clients.forEach((m, idx) => {
     const col = colors[idx];
     seats[col] = {
@@ -221,10 +232,11 @@ function buildFriendsSeatSnapshot(fRoom) {
 }
 
 function broadcastFriendsLobbyUpdate(fRoom, eventType = "friends_room_status") {
-  const colors = getFriendsColorsForCount(Math.max(2, fRoom.clients.length));
+  const colors = computeFriendsColors(fRoom);
+  fRoom.colors = colors;
   const seats = buildFriendsSeatSnapshot(fRoom);
   fRoom.clients.forEach((m, idx) => {
-    m.friendsSeatColor = colors[idx] || "blue";
+    m.friendsSeatColor = colors[idx] || "red";
     sendJson(m.ws, {
       type: eventType,
       roomCode: fRoom.code,
@@ -261,10 +273,11 @@ function leaveFriendsRoom(client) {
     fRoom.hostId = fRoom.clients[0].id;
   }
 
+  const colors = computeFriendsColors(fRoom);
+  fRoom.colors = colors;
   const seats = buildFriendsSeatSnapshot(fRoom);
-  const colors = getFriendsColorsForCount(Math.max(2, fRoom.clients.length));
   fRoom.clients.forEach((m, idx) => {
-    m.friendsSeatColor = colors[idx] || "blue";
+    m.friendsSeatColor = colors[idx] || "red";
   });
 
   broadcastRoom(fRoom, {
@@ -325,8 +338,11 @@ wss.on("connection", (ws) => {
         code = generateFriendsCode();
       }
 
+      const pairIdx = crypto.randomInt(0, OPPOSITE_PAIRS_2P.length);
+      const twoPlayerOppositePair = OPPOSITE_PAIRS_2P[pairIdx].slice();
+
       client.friendsRoomId = code;
-      client.friendsSeatColor = "blue";
+      client.friendsSeatColor = twoPlayerOppositePair[0];
 
       const fRoom = {
         code,
@@ -335,6 +351,8 @@ wss.on("connection", (ws) => {
         entryCoins: FRIENDS_ENTRY_COINS,
         maxPlayers: FRIENDS_MAX_PLAYERS,
         minStartPlayers: FRIENDS_MIN_START_PLAYERS,
+        twoPlayerOppositePair,
+        colors: [twoPlayerOppositePair[0]],
         clients: [client]
       };
       friendsRooms.set(code, fRoom);
@@ -385,7 +403,8 @@ wss.on("connection", (ws) => {
       }
 
       fRoom.started = true;
-      const colors = getFriendsColorsForCount(fRoom.clients.length);
+      const colors = computeFriendsColors(fRoom);
+      fRoom.colors = colors;
       const seats = buildFriendsSeatSnapshot(fRoom);
       fRoom.clients.forEach((m, idx) => {
         m.friendsSeatColor = colors[idx];
