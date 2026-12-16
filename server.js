@@ -1,5 +1,6 @@
 const http = require("http");
 const crypto = require("crypto");
+const { URL } = require("url");
 const { WebSocketServer } = require("ws");
 
 const PORT = process.env.PORT || 10000;
@@ -10,14 +11,23 @@ const FRIENDS_MAX_PLAYERS = 4;
 const FRIENDS_MIN_START_PLAYERS = 2;
 
 const server = http.createServer((req, res) => {
-  if (req.url === "/health" || req.url === "/") {
+  const parsedUrl = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+  if (parsedUrl.pathname === "/health" || parsedUrl.pathname === "/") {
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ ok: true, service: SERVICE_ID, status: "live" }));
     return;
   }
-  if (req.url && req.url.startsWith("/join")) {
-    res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
-    res.end("Open Ludo Royals and enter the Friends Room Code to join.");
+  if (parsedUrl.pathname === "/join") {
+    const codeParam = String(parsedUrl.searchParams.get("code") || "").trim().toUpperCase();
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+    res.end(
+      `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Ludo Friends Room</title></head>` +
+        `<body style="font-family:sans-serif;background:#0b1930;color:#fff;text-align:center;padding:36px;">` +
+        `<h2>Ludo Friends Room Invite</h2>` +
+        `<p>Room Code: <strong style="color:#ffd84d;font-size:24px;">${codeParam || "N/A"}</strong></p>` +
+        `<p>Open <strong>Ludo Royals</strong> &rarr; <strong>FRIENDS</strong> &rarr; <strong>JOIN ROOM</strong> and enter code <strong>${codeParam}</strong>.</p>` +
+        `</body></html>`
+    );
     return;
   }
   res.writeHead(404);
@@ -167,11 +177,23 @@ function leaveRoom(client) {
   }
 }
 
-// --- Friends Mode State (Room Code Only, Max 4 Slots, Host Start >= 2P) ---
+// --- Friends Mode State (Room Code Only, 4 Slots, Host Start >= 2P) ---
 const friendsRooms = new Map();
 
 function generateFriendsCode() {
   return crypto.randomBytes(3).toString("hex").toUpperCase();
+}
+
+function normalizeRoomCodeInput(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  const codeMatch = s.match(/[?&]code=([A-Za-z0-9_-]+)/i);
+  if (codeMatch && codeMatch[1]) {
+    return codeMatch[1].trim().toUpperCase();
+  }
+  const slashParts = s.split("/");
+  const lastPart = slashParts[slashParts.length - 1].split("?")[0].trim();
+  return lastPart.toUpperCase();
 }
 
 function getFriendsColorsForCount(count) {
@@ -181,7 +203,7 @@ function getFriendsColorsForCount(count) {
 
 function buildFriendsSeatSnapshot(fRoom) {
   const seats = {};
-  const colors = getFriendsColorsForCount(fRoom.clients.length);
+  const colors = getFriendsColorsForCount(Math.max(2, fRoom.clients.length));
   fRoom.clients.forEach((m, idx) => {
     const col = colors[idx];
     seats[col] = {
@@ -199,8 +221,7 @@ function buildFriendsSeatSnapshot(fRoom) {
 }
 
 function broadcastFriendsLobbyUpdate(fRoom, eventType = "friends_room_status") {
-  const activeCount = Math.max(1, fRoom.clients.length);
-  const colors = getFriendsColorsForCount(Math.max(2, activeCount));
+  const colors = getFriendsColorsForCount(Math.max(2, fRoom.clients.length));
   const seats = buildFriendsSeatSnapshot(fRoom);
   fRoom.clients.forEach((m, idx) => {
     m.friendsSeatColor = colors[idx] || "blue";
@@ -322,7 +343,7 @@ wss.on("connection", (ws) => {
     }
 
     if (msg.type === "join_friends_room") {
-      const code = String(msg.roomCode || "").trim().toUpperCase();
+      const code = normalizeRoomCodeInput(msg.roomCode);
       const fRoom = friendsRooms.get(code);
 
       if (!fRoom) {
