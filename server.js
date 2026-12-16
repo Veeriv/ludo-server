@@ -96,6 +96,7 @@ function tryMatchmake(client) {
       seats[col] = {
         clientId: m.id,
         playerName: m.playerName,
+        avatarId: m.avatarId || "",
         color: col
       };
     });
@@ -181,6 +182,7 @@ wss.on("connection", (ws) => {
 
     if (msg.type === "find_match") {
       client.playerName = String(msg.playerName || "Player").slice(0, 24);
+      client.avatarId = String(msg.avatarId || "").slice(0, 64);
       client.playerCount = Number(msg.playerCount) === 4 ? 4 : 2;
       client.entryCoins = Math.max(100, Number(msg.entryCoins) || 100);
       leaveRoom(client);
