@@ -6,11 +6,18 @@ const PORT = process.env.PORT || 10000;
 const SERVICE_ID = process.env.RENDER_SERVICE_ID || "srv-dc5dvcec6qcc738nrbqg";
 const WS_OPEN = 1;
 const FRIENDS_ENTRY_COINS = 500;
+const FRIENDS_MAX_PLAYERS = 4;
+const FRIENDS_MIN_START_PLAYERS = 2;
 
 const server = http.createServer((req, res) => {
   if (req.url === "/health" || req.url === "/") {
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ ok: true, service: SERVICE_ID, status: "live" }));
+    return;
+  }
+  if (req.url && req.url.startsWith("/join")) {
+    res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
+    res.end("Open Ludo Royals and enter the Friends Room Code to join.");
     return;
   }
   res.writeHead(404);
@@ -160,22 +167,23 @@ function leaveRoom(client) {
   }
 }
 
-// --- Friends Mode State (Isolated) ---
+// --- Friends Mode State (Room Code Only, Max 4 Slots, Host Start >= 2P) ---
 const friendsRooms = new Map();
 
 function generateFriendsCode() {
   return crypto.randomBytes(3).toString("hex").toUpperCase();
 }
 
-function generateFriendsPassword() {
-  const num = crypto.randomInt(100000, 999999);
-  return String(num);
+function getFriendsColorsForCount(count) {
+  const n = Math.max(2, Math.min(FRIENDS_MAX_PLAYERS, Number(count) || 2));
+  return SEAT_COLORS_4P.slice(0, n);
 }
 
 function buildFriendsSeatSnapshot(fRoom) {
   const seats = {};
+  const colors = getFriendsColorsForCount(fRoom.clients.length);
   fRoom.clients.forEach((m, idx) => {
-    const col = fRoom.colors[idx];
+    const col = colors[idx];
     seats[col] = {
       clientId: m.id,
       playerName: m.playerName,
@@ -183,10 +191,33 @@ function buildFriendsSeatSnapshot(fRoom) {
       coins: Number(m.friendsCoins || 0),
       diamonds: Number(m.friendsDiamonds || 0),
       swapTokens: Number(m.friendsSwapTokens || 2),
+      isHost: m.id === fRoom.hostId,
       color: col
     };
   });
   return seats;
+}
+
+function broadcastFriendsLobbyUpdate(fRoom, eventType = "friends_room_status") {
+  const activeCount = Math.max(1, fRoom.clients.length);
+  const colors = getFriendsColorsForCount(Math.max(2, activeCount));
+  const seats = buildFriendsSeatSnapshot(fRoom);
+  fRoom.clients.forEach((m, idx) => {
+    m.friendsSeatColor = colors[idx] || "blue";
+    sendJson(m.ws, {
+      type: eventType,
+      roomCode: fRoom.code,
+      hostId: fRoom.hostId,
+      isHost: m.id === fRoom.hostId,
+      entryCoins: FRIENDS_ENTRY_COINS,
+      maxPlayers: FRIENDS_MAX_PLAYERS,
+      minStartPlayers: FRIENDS_MIN_START_PLAYERS,
+      joinedCount: fRoom.clients.length,
+      yourColor: m.friendsSeatColor,
+      colors,
+      seats
+    });
+  });
 }
 
 function leaveFriendsRoom(client) {
@@ -205,14 +236,14 @@ function leaveFriendsRoom(client) {
     return;
   }
 
-  fRoom.colors =
-    fRoom.playerCount === 2
-      ? SEAT_COLORS_2P.slice(0, 2)
-      : SEAT_COLORS_4P.slice(0, fRoom.playerCount);
+  if (fRoom.hostId === client.id) {
+    fRoom.hostId = fRoom.clients[0].id;
+  }
 
   const seats = buildFriendsSeatSnapshot(fRoom);
+  const colors = getFriendsColorsForCount(Math.max(2, fRoom.clients.length));
   fRoom.clients.forEach((m, idx) => {
-    m.friendsSeatColor = fRoom.colors[idx];
+    m.friendsSeatColor = colors[idx] || "blue";
   });
 
   broadcastRoom(fRoom, {
@@ -220,6 +251,9 @@ function leaveFriendsRoom(client) {
     roomCode: oldCode,
     color: oldColor,
     playerName: client.playerName,
+    hostId: fRoom.hostId,
+    joinedCount: fRoom.clients.length,
+    colors,
     seats
   });
 }
@@ -259,7 +293,6 @@ wss.on("connection", (ws) => {
     // --- Friends Mode Messages ---
     if (msg.type === "create_friends_room") {
       leaveFriendsRoom(client);
-      const pCount = Number(msg.playerCount) === 4 ? 4 : 2;
       client.playerName = String(msg.playerName || "Player").slice(0, 24);
       client.friendsAvatarId = String(msg.avatarId || "preset_0").slice(0, 64);
       client.friendsCoins = Math.max(0, Number(msg.coins) || 0);
@@ -270,52 +303,38 @@ wss.on("connection", (ws) => {
       while (friendsRooms.has(code)) {
         code = generateFriendsCode();
       }
-      const password = generateFriendsPassword();
-      const colors =
-        pCount === 2 ? SEAT_COLORS_2P.slice(0, 2) : SEAT_COLORS_4P.slice(0, pCount);
 
       client.friendsRoomId = code;
-      client.friendsSeatColor = colors[0];
+      client.friendsSeatColor = "blue";
 
       const fRoom = {
         code,
-        password,
-        playerCount: pCount,
+        hostId: client.id,
+        started: false,
         entryCoins: FRIENDS_ENTRY_COINS,
-        colors,
+        maxPlayers: FRIENDS_MAX_PLAYERS,
+        minStartPlayers: FRIENDS_MIN_START_PLAYERS,
         clients: [client]
       };
       friendsRooms.set(code, fRoom);
-
-      sendJson(ws, {
-        type: "friends_room_created",
-        roomCode: code,
-        password,
-        playerCount: pCount,
-        entryCoins: FRIENDS_ENTRY_COINS,
-        yourColor: colors[0],
-        joinedCount: 1,
-        neededCount: pCount,
-        seats: buildFriendsSeatSnapshot(fRoom)
-      });
+      broadcastFriendsLobbyUpdate(fRoom, "friends_room_created");
       return;
     }
 
     if (msg.type === "join_friends_room") {
       const code = String(msg.roomCode || "").trim().toUpperCase();
-      const password = String(msg.password || "").trim();
       const fRoom = friendsRooms.get(code);
 
       if (!fRoom) {
-        sendJson(ws, { type: "friends_join_error", message: "Friends room not found." });
+        sendJson(ws, { type: "friends_join_error", message: "Friends room code not found." });
         return;
       }
-      if (fRoom.password !== password) {
-        sendJson(ws, { type: "friends_join_error", message: "Invalid room password." });
+      if (fRoom.started) {
+        sendJson(ws, { type: "friends_join_error", message: "Match has already started." });
         return;
       }
-      if (fRoom.clients.length >= fRoom.playerCount) {
-        sendJson(ws, { type: "friends_join_error", message: "Friends room is already full." });
+      if (fRoom.clients.length >= FRIENDS_MAX_PLAYERS) {
+        sendJson(ws, { type: "friends_join_error", message: "Friends room is full (max 4 players)." });
         return;
       }
 
@@ -328,43 +347,37 @@ wss.on("connection", (ws) => {
       client.friendsRoomId = code;
 
       fRoom.clients.push(client);
-      fRoom.colors =
-        fRoom.playerCount === 2
-          ? SEAT_COLORS_2P.slice(0, 2)
-          : SEAT_COLORS_4P.slice(0, fRoom.playerCount);
+      broadcastFriendsLobbyUpdate(fRoom, "friends_room_status");
+      return;
+    }
 
+    if (msg.type === "start_friends_match") {
+      const fRoom = client.friendsRoomId ? friendsRooms.get(client.friendsRoomId) : null;
+      if (!fRoom) return;
+      if (fRoom.hostId !== client.id) {
+        sendJson(ws, { type: "friends_join_error", message: "Only the room host can start the match." });
+        return;
+      }
+      if (fRoom.clients.length < FRIENDS_MIN_START_PLAYERS) {
+        sendJson(ws, { type: "friends_join_error", message: "Need at least 2 players to start." });
+        return;
+      }
+
+      fRoom.started = true;
+      const colors = getFriendsColorsForCount(fRoom.clients.length);
       const seats = buildFriendsSeatSnapshot(fRoom);
       fRoom.clients.forEach((m, idx) => {
-        m.friendsSeatColor = fRoom.colors[idx];
+        m.friendsSeatColor = colors[idx];
+        sendJson(m.ws, {
+          type: "friends_match_start",
+          roomCode: fRoom.code,
+          playerCount: fRoom.clients.length,
+          entryCoins: FRIENDS_ENTRY_COINS,
+          yourColor: m.friendsSeatColor,
+          colors,
+          seats
+        });
       });
-
-      if (fRoom.clients.length >= fRoom.playerCount) {
-        fRoom.clients.forEach((m) => {
-          sendJson(m.ws, {
-            type: "friends_match_start",
-            roomCode: fRoom.code,
-            playerCount: fRoom.playerCount,
-            entryCoins: FRIENDS_ENTRY_COINS,
-            yourColor: m.friendsSeatColor,
-            colors: fRoom.colors,
-            seats
-          });
-        });
-      } else {
-        fRoom.clients.forEach((m) => {
-          sendJson(m.ws, {
-            type: "friends_room_status",
-            roomCode: fRoom.code,
-            password: fRoom.password,
-            playerCount: fRoom.playerCount,
-            entryCoins: FRIENDS_ENTRY_COINS,
-            yourColor: m.friendsSeatColor,
-            joinedCount: fRoom.clients.length,
-            neededCount: fRoom.playerCount,
-            seats
-          });
-        });
-      }
       return;
     }
 
