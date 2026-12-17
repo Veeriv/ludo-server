@@ -1,15 +1,14 @@
 {
-  "name": "ludo-royals-online-server",
+  "name": "ludo-online-friends-server",
   "version": "1.0.0",
-  "description": "WebSocket matchmaking and live chat/gameplay relay for Ludo Royals (srv-dc5dvcec6qcc738nrbqg)",
+  "description": "WebSocket and HTTP server for Online and Friends Ludo modes",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "dev": "node --watch server.js"
   },
   "engines": {
     "node": ">=18.0.0"
   },
-  "dependencies": {
-    "ws": "^8.18.0"
-  }
+  "dependencies": {}
 }
