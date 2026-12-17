@@ -33,6 +33,28 @@ function getQueueKey(playerCount, entryCoins) {
   return `${playerCount}_${entryCoins}`;
 }
 
+function serializeQueuePlayers(q) {
+  return q.map((p) => ({
+    playerName: p.playerName,
+    avatarMode: p.avatarMode,
+    countryCode: p.countryCode,
+    coins: p.coins,
+    diamonds: p.diamonds,
+  }));
+}
+
+function emitQueueStatus(q, neededCount) {
+  const waitingPlayers = serializeQueuePlayers(q);
+  for (const p of q) {
+    safeSend(p.ws, {
+      type: "queue_status",
+      waitingCount: q.length,
+      neededCount,
+      waitingPlayers,
+    });
+  }
+}
+
 function removeFromQueues(client) {
   if (!client.queueKey) return false;
   const q = queues.get(client.queueKey);
@@ -48,13 +70,7 @@ function removeFromQueues(client) {
 
   const [pcStr] = client.queueKey.split("_");
   const neededCount = parseInt(pcStr, 10) || 2;
-  for (const p of q) {
-    safeSend(p.ws, {
-      type: "queue_status",
-      waitingCount: q.length,
-      neededCount,
-    });
-  }
+  emitQueueStatus(q, neededCount);
 
   if (q.length === 0) {
     queues.delete(client.queueKey);
@@ -208,15 +224,10 @@ wss.on("connection", (ws) => {
       const q = queues.get(queueKey);
       q.push(client);
 
-      for (const p of q) {
-        safeSend(p.ws, {
-          type: "queue_status",
-          waitingCount: q.length,
-          neededCount: playerCount,
-        });
-      }
-
       tryStartMatch(queueKey, playerCount, entryCoins);
+      if (queues.has(queueKey)) {
+        emitQueueStatus(queues.get(queueKey), playerCount);
+      }
       return;
     }
 
