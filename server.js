@@ -73,7 +73,7 @@ function broadcastFriendLobby(fRoom) {
     coins: p.coins,
     diamonds: p.diamonds,
   }));
-  const roomLink = `[https://ludo-server-2.onrender.com/join?code=$](https://ludo-server-2.onrender.com/join?code=$){fRoom.code}`;
+  const roomLink = `https://ludo-server-2.onrender.com/join?code=${fRoom.code}`;
   for (const p of fRoom.players) {
     safeSend(p.ws, {
       type: "friend_room_updated",
@@ -312,7 +312,7 @@ wss.on("connection", (ws) => {
       client.diamonds = Math.max(0, Number(msg.diamonds) || 0);
 
       const code = generateRoomCode();
-      const roomLink = `[https://ludo-server-2.onrender.com/join?code=$](https://ludo-server-2.onrender.com/join?code=$){code}`;
+      const roomLink = `https://ludo-server-2.onrender.com/join?code=${code}`;
       const fRoom = {
         code,
         hostId: client.id,
