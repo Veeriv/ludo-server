@@ -3,7 +3,6 @@ const { WebSocketServer } = require("ws");
 
 const PORT = process.env.PORT || 3000;
 
-// HTTP server so Render health checks pass with 200 OK
 const server = http.createServer((req, res) => {
   res.writeHead(200, { "Content-Type": "application/json" });
   res.end(JSON.stringify({ status: "ok", message: "Ludo WebSocket server running" }));
@@ -11,16 +10,14 @@ const server = http.createServer((req, res) => {
 
 const wss = new WebSocketServer({ server });
 
-// Queues grouped by `${playerCount}_${entryCoins}`
 const queues = new Map();
-// Active rooms by roomId
 const rooms = new Map();
 
 let nextClientId = 1;
 let nextRoomId = 1;
 
 function safeSend(ws, obj) {
-  if (ws && ws.readyState === 1) { // WebSocket.OPEN
+  if (ws && ws.readyState === 1) {
     ws.send(JSON.stringify(obj));
   }
 }
@@ -49,7 +46,6 @@ function removeFromQueues(client) {
     q.splice(idx, 1);
   }
 
-  // Notify remaining players in queue of updated waiting count
   const [pcStr] = client.queueKey.split("_");
   const neededCount = parseInt(pcStr, 10) || 2;
   for (const p of q) {
@@ -81,10 +77,21 @@ function removeFromRoom(client) {
     const leftColor = room.players[idx].color;
     room.players.splice(idx, 1);
 
-    // Notify remaining players so online_layout.gd calls _handle_opponent_exit
+    const activeIdx = room.colors.indexOf(leftColor);
+    if (activeIdx !== -1) {
+      room.colors.splice(activeIdx, 1);
+      if (room.colors.length > 0) {
+        room.turnIdx = room.turnIdx % room.colors.length;
+      } else {
+        room.turnIdx = 0;
+      }
+    }
+
     broadcastToRoom(room, {
       type: "player_left",
       color: leftColor,
+      nextColor: room.colors[room.turnIdx] || "",
+      turnIdx: room.turnIdx,
     });
   }
 
@@ -122,6 +129,10 @@ function tryStartMatch(queueKey, playerCount, entryCoins) {
 
     seats[col] = {
       playerName: p.playerName || col.charAt(0).toUpperCase() + col.slice(1),
+      avatarMode: p.avatarMode || "preset_0",
+      countryCode: p.countryCode || "IN",
+      coins: Number.isFinite(p.coins) ? p.coins : 0,
+      diamonds: Number.isFinite(p.diamonds) ? p.diamonds : 0,
     };
     roomPlayers.push(p);
   }
@@ -130,7 +141,8 @@ function tryStartMatch(queueKey, playerCount, entryCoins) {
     id: roomId,
     playerCount,
     entryCoins,
-    colors,
+    colors: [...colors],
+    turnIdx: 0,
     seats,
     players: roomPlayers,
   };
@@ -140,7 +152,7 @@ function tryStartMatch(queueKey, playerCount, entryCoins) {
     safeSend(p.ws, {
       type: "match_found",
       yourColor: p.color,
-      colors,
+      colors: [...colors],
       seats,
     });
   }
@@ -151,6 +163,10 @@ wss.on("connection", (ws) => {
     id: nextClientId++,
     ws,
     playerName: "Player",
+    avatarMode: "preset_0",
+    countryCode: "IN",
+    coins: 0,
+    diamonds: 0,
     queueKey: null,
     roomId: null,
     color: null,
@@ -171,7 +187,6 @@ wss.on("connection", (ws) => {
 
     const type = String(msg.type || "");
 
-    // 1. Matchmaking
     if (type === "find_match") {
       removeFromQueues(client);
       removeFromRoom(client);
@@ -179,6 +194,10 @@ wss.on("connection", (ws) => {
       const playerCount = Number(msg.playerCount) === 4 ? 4 : 2;
       const entryCoins = Math.max(100, Number(msg.entryCoins) || 100);
       client.playerName = String(msg.playerName || "Player").trim() || "Player";
+      client.avatarMode = String(msg.avatarMode || "preset_0").trim() || "preset_0";
+      client.countryCode = String(msg.countryCode || "IN").trim().toUpperCase() || "IN";
+      client.coins = Math.max(0, Number(msg.coins) || 0);
+      client.diamonds = Math.max(0, Number(msg.diamonds) || 0);
 
       const queueKey = getQueueKey(playerCount, entryCoins);
       client.queueKey = queueKey;
@@ -201,7 +220,6 @@ wss.on("connection", (ws) => {
       return;
     }
 
-    // 2. Cancel Search / Leave Match
     if (type === "cancel_match") {
       const wasInQueue = removeFromQueues(client);
       if (wasInQueue) {
@@ -213,18 +231,39 @@ wss.on("connection", (ws) => {
       return;
     }
 
-    // Require an active room for gameplay & chat events
     if (!client.roomId) return;
     const room = rooms.get(client.roomId);
-    if (!room) return;
+    if (!room || room.colors.length === 0) return;
 
-    // 3. Gameplay Relay (dice_rolled, token_moved, turn_passed, token_swapped)
-    if (type === "dice_rolled" || type === "token_moved" || type === "turn_passed" || type === "token_swapped") {
+    const currentTurnColor = room.colors[room.turnIdx % room.colors.length];
+
+    if (type === "dice_rolled" || type === "token_moved") {
+      if (client.color !== currentTurnColor) return;
+      broadcastToRoom(room, { ...msg, color: client.color }, client.id);
+      return;
+    }
+
+    if (type === "turn_passed") {
+      if (client.color !== currentTurnColor) return;
+      room.turnIdx = (room.turnIdx + 1) % room.colors.length;
+      const nextColor = room.colors[room.turnIdx];
+      broadcastToRoom(
+        room,
+        {
+          type: "turn_passed",
+          nextColor,
+          turnIdx: room.turnIdx,
+        },
+        client.id
+      );
+      return;
+    }
+
+    if (type === "token_swapped") {
       broadcastToRoom(room, msg, client.id);
       return;
     }
 
-    // 4. Live Chat (all players)
     if (type === "chat_message") {
       const text = String(msg.text || "").trim();
       if (!text) return;
@@ -241,7 +280,6 @@ wss.on("connection", (ws) => {
       return;
     }
 
-    // 5. Quick Chat & Quick Emoji (shown on opponent home for 3s)
     if (type === "quick_chat" || type === "quick_emoji") {
       broadcastToRoom(
         room,
@@ -249,7 +287,7 @@ wss.on("connection", (ws) => {
           type,
           text: String(msg.text || ""),
           emoji: String(msg.emoji || ""),
-          targetColor: client.color, // Sender's color so the receiver sees it on the sender's home
+          targetColor: client.color,
         },
         client.id
       );
@@ -268,7 +306,6 @@ wss.on("connection", (ws) => {
   });
 });
 
-// Keep-alive ping every 30s so idle connections don't drop on Render
 const interval = setInterval(() => {
   wss.clients.forEach((ws) => {
     if (!ws.isAlive) return ws.terminate();
