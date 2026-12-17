@@ -12,6 +12,7 @@ const wss = new WebSocketServer({ server });
 
 const queues = new Map();
 const rooms = new Map();
+const friendRooms = new Map();
 
 let nextClientId = 1;
 let nextRoomId = 1;
@@ -52,6 +53,65 @@ function emitQueueStatus(q, neededCount) {
       neededCount,
       waitingPlayers,
     });
+  }
+}
+
+function generateRoomCode() {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  let code = "";
+  for (let i = 0; i < 6; i++) {
+    code += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return friendRooms.has(code) ? generateRoomCode() : code;
+}
+
+function broadcastFriendLobby(fRoom) {
+  const playersSummary = fRoom.players.map((p) => ({
+    playerName: p.playerName,
+    avatarMode: p.avatarMode,
+    countryCode: p.countryCode,
+    coins: p.coins,
+    diamonds: p.diamonds,
+  }));
+  const roomLink = `https://ludo-server-2.onrender.com/join?code=${fRoom.code}`;
+  for (const p of fRoom.players) {
+    safeSend(p.ws, {
+      type: "friend_room_updated",
+      roomCode: fRoom.code,
+      roomLink,
+      isHost: p.id === fRoom.hostId,
+      players: playersSummary,
+    });
+  }
+}
+
+function leaveFriendRoom(client, fromDisconnect = false) {
+  if (!client.friendRoomCode) return;
+  const code = client.friendRoomCode;
+  const fRoom = friendRooms.get(code);
+  client.friendRoomCode = null;
+
+  if (!fRoom) return;
+
+  const idx = fRoom.players.findIndex((p) => p.id === client.id);
+  if (idx !== -1) {
+    fRoom.players.splice(idx, 1);
+  }
+
+  if (fRoom.started) {
+    return;
+  }
+
+  if (fRoom.players.length === 0 || client.id === fRoom.hostId) {
+    for (const p of fRoom.players) {
+      p.friendRoomCode = null;
+      safeSend(p.ws, { type: "friend_room_closed" });
+    }
+    friendRooms.delete(code);
+  } else if (!fromDisconnect) {
+    broadcastFriendLobby(fRoom);
+  } else {
+    broadcastFriendLobby(fRoom);
   }
 }
 
@@ -119,15 +179,8 @@ function removeFromRoom(client) {
   client.color = null;
 }
 
-function tryStartMatch(queueKey, playerCount, entryCoins) {
-  const q = queues.get(queueKey);
-  if (!q || q.length < playerCount) return;
-
-  const matched = q.splice(0, playerCount);
-  if (q.length === 0) {
-    queues.delete(queueKey);
-  }
-
+function createActiveRoom(playersList, entryCoins) {
+  const playerCount = playersList.length;
   const colors = playerCount === 4
     ? ["blue", "red", "green", "yellow"]
     : ["blue", "green"];
@@ -136,10 +189,11 @@ function tryStartMatch(queueKey, playerCount, entryCoins) {
   const seats = {};
   const roomPlayers = [];
 
-  for (let i = 0; i < matched.length; i++) {
-    const p = matched[i];
+  for (let i = 0; i < playersList.length; i++) {
+    const p = playersList[i];
     const col = colors[i];
     p.queueKey = null;
+    p.friendRoomCode = null;
     p.roomId = roomId;
     p.color = col;
 
@@ -174,6 +228,18 @@ function tryStartMatch(queueKey, playerCount, entryCoins) {
   }
 }
 
+function tryStartMatch(queueKey, playerCount, entryCoins) {
+  const q = queues.get(queueKey);
+  if (!q || q.length < playerCount) return;
+
+  const matched = q.splice(0, playerCount);
+  if (q.length === 0) {
+    queues.delete(queueKey);
+  }
+
+  createActiveRoom(matched, entryCoins);
+}
+
 wss.on("connection", (ws) => {
   const client = {
     id: nextClientId++,
@@ -184,6 +250,7 @@ wss.on("connection", (ws) => {
     coins: 0,
     diamonds: 0,
     queueKey: null,
+    friendRoomCode: null,
     roomId: null,
     color: null,
   };
@@ -203,9 +270,98 @@ wss.on("connection", (ws) => {
 
     const type = String(msg.type || "");
 
+    if (type === "create_friend_room") {
+      removeFromQueues(client);
+      removeFromRoom(client);
+      leaveFriendRoom(client, false);
+
+      client.playerName = String(msg.playerName || "Player").trim() || "Player";
+      client.avatarMode = String(msg.avatarMode || "preset_0").trim() || "preset_0";
+      client.countryCode = String(msg.countryCode || "IN").trim().toUpperCase() || "IN";
+      client.coins = Math.max(0, Number(msg.coins) || 0);
+      client.diamonds = Math.max(0, Number(msg.diamonds) || 0);
+
+      const code = generateRoomCode();
+      const roomLink = `https://ludo-server-2.onrender.com/join?code=${code}`;
+      const fRoom = {
+        code,
+        hostId: client.id,
+        started: false,
+        players: [client],
+      };
+      client.friendRoomCode = code;
+      friendRooms.set(code, fRoom);
+
+      safeSend(ws, {
+        type: "friend_room_created",
+        roomCode: code,
+        roomLink,
+        players: [{
+          playerName: client.playerName,
+          avatarMode: client.avatarMode,
+          countryCode: client.countryCode,
+          coins: client.coins,
+          diamonds: client.diamonds,
+        }],
+      });
+      return;
+    }
+
+    if (type === "join_friend_room") {
+      removeFromQueues(client);
+      removeFromRoom(client);
+      leaveFriendRoom(client, false);
+
+      const code = String(msg.roomCode || "").trim().toUpperCase();
+      const fRoom = friendRooms.get(code);
+      if (!fRoom) {
+        safeSend(ws, { type: "friend_room_error", message: "Room not found." });
+        return;
+      }
+      if (fRoom.started) {
+        safeSend(ws, { type: "friend_room_error", message: "Match already started." });
+        return;
+      }
+      if (fRoom.players.length >= 4) {
+        safeSend(ws, { type: "friend_room_error", message: "Room is full (4/4)." });
+        return;
+      }
+
+      client.playerName = String(msg.playerName || "Player").trim() || "Player";
+      client.avatarMode = String(msg.avatarMode || "preset_0").trim() || "preset_0";
+      client.countryCode = String(msg.countryCode || "IN").trim().toUpperCase() || "IN";
+      client.coins = Math.max(0, Number(msg.coins) || 0);
+      client.diamonds = Math.max(0, Number(msg.diamonds) || 0);
+      client.friendRoomCode = code;
+
+      fRoom.players.push(client);
+      broadcastFriendLobby(fRoom);
+      return;
+    }
+
+    if (type === "start_friend_match") {
+      const code = String(msg.roomCode || client.friendRoomCode || "").trim().toUpperCase();
+      const fRoom = friendRooms.get(code);
+      if (!fRoom || fRoom.hostId !== client.id || fRoom.started) return;
+      if (fRoom.players.length < 2) {
+        safeSend(ws, { type: "friend_room_error", message: "Need at least 2 players to start." });
+        return;
+      }
+      fRoom.started = true;
+      friendRooms.delete(code);
+      createActiveRoom(fRoom.players.slice(0, 4), 500);
+      return;
+    }
+
+    if (type === "leave_friend_room") {
+      leaveFriendRoom(client, false);
+      return;
+    }
+
     if (type === "find_match") {
       removeFromQueues(client);
       removeFromRoom(client);
+      leaveFriendRoom(client, false);
 
       const playerCount = Number(msg.playerCount) === 4 ? 4 : 2;
       const entryCoins = Math.max(100, Number(msg.entryCoins) || 100);
@@ -235,6 +391,9 @@ wss.on("connection", (ws) => {
       const wasInQueue = removeFromQueues(client);
       if (wasInQueue) {
         safeSend(ws, { type: "match_cancelled" });
+      }
+      if (client.friendRoomCode) {
+        leaveFriendRoom(client, false);
       }
       if (client.roomId) {
         removeFromRoom(client);
@@ -308,11 +467,13 @@ wss.on("connection", (ws) => {
 
   ws.on("close", () => {
     removeFromQueues(client);
+    leaveFriendRoom(client, true);
     removeFromRoom(client);
   });
 
   ws.on("error", () => {
     removeFromQueues(client);
+    leaveFriendRoom(client, true);
     removeFromRoom(client);
   });
 });
