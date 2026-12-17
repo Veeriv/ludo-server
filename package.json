@@ -1,14 +1,17 @@
 {
-  "name": "ludo-online-friends-server",
+  "name": "ludo-server-2",
   "version": "1.0.0",
-  "description": "WebSocket and HTTP server for Online and Friends Ludo modes",
+  "description": "Real-time WebSocket and REST server for Ludo Online and Friends modes",
   "main": "server.js",
-  "scripts": {
-    "start": "node server.js",
-    "dev": "node --watch server.js"
-  },
   "engines": {
     "node": ">=18.0.0"
   },
-  "dependencies": {}
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "express": "^4.21.2",
+    "ws": "^8.18.0"
+  }
 }
