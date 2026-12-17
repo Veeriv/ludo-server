@@ -73,7 +73,7 @@ function broadcastFriendLobby(fRoom) {
     coins: p.coins,
     diamonds: p.diamonds,
   }));
-  const roomLink = `https://ludo-server-2.onrender.com/join?code=${fRoom.code}`;
+  const roomLink = `[https://ludo-server-2.onrender.com/join?code=$](https://ludo-server-2.onrender.com/join?code=$){fRoom.code}`;
   for (const p of fRoom.players) {
     safeSend(p.ws, {
       type: "friend_room_updated",
@@ -188,6 +188,7 @@ function createActiveRoom(playersList, entryCoins) {
   const roomId = `room_${nextRoomId++}`;
   const seats = {};
   const roomPlayers = [];
+  const tokenSteps = {};
 
   for (let i = 0; i < playersList.length; i++) {
     const p = playersList[i];
@@ -196,6 +197,7 @@ function createActiveRoom(playersList, entryCoins) {
     p.friendRoomCode = null;
     p.roomId = roomId;
     p.color = col;
+    tokenSteps[col] = [-1, -1, -1, -1];
 
     seats[col] = {
       playerName: p.playerName || col.charAt(0).toUpperCase() + col.slice(1),
@@ -213,6 +215,7 @@ function createActiveRoom(playersList, entryCoins) {
     entryCoins,
     colors: [...colors],
     turnIdx: 0,
+    tokenSteps,
     seats,
     players: roomPlayers,
   };
@@ -221,6 +224,7 @@ function createActiveRoom(playersList, entryCoins) {
   for (const p of roomPlayers) {
     safeSend(p.ws, {
       type: "match_found",
+      roomId,
       yourColor: p.color,
       colors: [...colors],
       seats,
@@ -270,6 +274,32 @@ wss.on("connection", (ws) => {
 
     const type = String(msg.type || "");
 
+    if (type === "reconnect_match") {
+      const rId = String(msg.roomId || "");
+      const col = String(msg.color || "");
+      const room = rooms.get(rId);
+      if (room && room.colors.includes(col)) {
+        client.roomId = rId;
+        client.color = col;
+        client.playerName = String(msg.playerName || client.playerName || "Player");
+        room.players = room.players.filter((p) => p.color !== col);
+        room.players.push(client);
+        if (msg.tokenSteps && typeof msg.tokenSteps === "object") {
+          room.tokenSteps = msg.tokenSteps;
+        }
+        const currentTurnColor = room.colors[room.turnIdx % room.colors.length] || col;
+        safeSend(ws, {
+          type: "match_reconnected",
+          roomId: rId,
+          colors: [...room.colors],
+          tokenSteps: room.tokenSteps,
+          currentTurnColor,
+          turnIdx: room.turnIdx,
+        });
+      }
+      return;
+    }
+
     if (type === "create_friend_room") {
       removeFromQueues(client);
       removeFromRoom(client);
@@ -282,7 +312,7 @@ wss.on("connection", (ws) => {
       client.diamonds = Math.max(0, Number(msg.diamonds) || 0);
 
       const code = generateRoomCode();
-      const roomLink = `https://ludo-server-2.onrender.com/join?code=${code}`;
+      const roomLink = `[https://ludo-server-2.onrender.com/join?code=$](https://ludo-server-2.onrender.com/join?code=$){code}`;
       const fRoom = {
         code,
         hostId: client.id,
