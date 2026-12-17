@@ -1,17 +1,15 @@
 {
-  "name": "ludo-server-2",
+  "name": "ludo-online-server",
   "version": "1.0.0",
-  "description": "Real-time WebSocket and REST server for Ludo Online and Friends modes",
+  "description": "WebSocket matchmaking and relay server for Godot 4 Ludo Online Mode",
   "main": "server.js",
-  "engines": {
-    "node": ">=18.0.0"
-  },
   "scripts": {
     "start": "node server.js"
   },
+  "engines": {
+    "node": ">=18.0.0"
+  },
   "dependencies": {
-    "cors": "^2.8.5",
-    "express": "^4.21.2",
     "ws": "^8.18.0"
   }
 }
