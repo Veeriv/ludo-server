@@ -437,6 +437,22 @@ wss.on("connection", (ws) => {
 
     const currentTurnColor = room.colors[room.turnIdx % room.colors.length];
 
+    if (type === "turn_timer" || type === "idle_chances") {
+      const payload = {
+        ...msg,
+        type,
+        color: client.color,
+      };
+      if (type === "turn_timer") {
+        payload.secondsLeft = Math.max(0, Number(msg.secondsLeft) || 0);
+        payload.phase = String(msg.phase || "Roll dice");
+      } else {
+        payload.used = Math.max(0, Math.min(3, Math.trunc(Number(msg.used) || 0)));
+      }
+      broadcastToRoom(room, payload, client.id);
+      return;
+    }
+
     if (type === "dice_rolled" || type === "token_moved") {
       if (client.color !== currentTurnColor) return;
       broadcastToRoom(room, { ...msg, color: client.color }, client.id);
@@ -491,6 +507,11 @@ wss.on("connection", (ws) => {
         },
         client.id
       );
+      return;
+    }
+
+    if (type === "player_left") {
+      removeFromRoom(client);
       return;
     }
   });
