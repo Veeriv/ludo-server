@@ -108,8 +108,6 @@ function leaveFriendRoom(client, fromDisconnect = false) {
       safeSend(p.ws, { type: "friend_room_closed" });
     }
     friendRooms.delete(code);
-  } else if (!fromDisconnect) {
-    broadcastFriendLobby(fRoom);
   } else {
     broadcastFriendLobby(fRoom);
   }
@@ -162,12 +160,14 @@ function removeFromRoom(client) {
         room.turnIdx = 0;
       }
     }
+    room.finishedColors = room.finishedColors.filter((c) => c !== leftColor);
 
     broadcastToRoom(room, {
       type: "player_left",
       color: leftColor,
       nextColor: room.colors[room.turnIdx] || "",
       turnIdx: room.turnIdx,
+      finishedColors: [...room.finishedColors],
     });
   }
 
@@ -215,6 +215,7 @@ function createActiveRoom(playersList, entryCoins) {
     entryCoins,
     colors: [...colors],
     turnIdx: 0,
+    finishedColors: [],
     tokenSteps,
     seats,
     players: roomPlayers,
@@ -295,6 +296,7 @@ wss.on("connection", (ws) => {
           tokenSteps: room.tokenSteps,
           currentTurnColor,
           turnIdx: room.turnIdx,
+          finishedColors: [...room.finishedColors],
         });
       }
       return;
@@ -437,6 +439,49 @@ wss.on("connection", (ws) => {
 
     const currentTurnColor = room.colors[room.turnIdx % room.colors.length];
 
+    if (type === "player_finished") {
+      const col = client.color;
+      if (col && !room.finishedColors.includes(col)) {
+        room.finishedColors.push(col);
+      }
+      const requiredFinishers = Math.max(1, room.colors.length - 1);
+      const unfinished = room.colors.filter((c) => !room.finishedColors.includes(c));
+      const matchOver = room.finishedColors.length >= requiredFinishers || unfinished.length <= 1;
+      const rankings = matchOver ? [...room.finishedColors, ...unfinished] : [...room.finishedColors];
+
+      let nextIdx = room.turnIdx;
+      if (currentTurnColor === col) {
+        for (let i = 0; i < room.colors.length; i++) {
+          nextIdx = (nextIdx + 1) % room.colors.length;
+          if (!room.finishedColors.includes(room.colors[nextIdx])) break;
+        }
+        room.turnIdx = nextIdx;
+      }
+
+      const payload = {
+        type: "room_finish_state",
+        finishedColors: [...room.finishedColors],
+        turnIdx: room.turnIdx,
+        currentTurnColor: room.colors[room.turnIdx] || "",
+        matchOver,
+        rankings,
+      };
+      for (const p of room.players) {
+        safeSend(p.ws, payload);
+      }
+      if (matchOver) {
+        const syncPayload = {
+          type: "match_rankings_sync",
+          rankings,
+          finishedColors: [...room.finishedColors],
+        };
+        for (const p of room.players) {
+          safeSend(p.ws, syncPayload);
+        }
+      }
+      return;
+    }
+
     if (type === "turn_timer" || type === "idle_chances") {
       const payload = {
         ...msg,
@@ -460,18 +505,22 @@ wss.on("connection", (ws) => {
     }
 
     if (type === "turn_passed") {
-      if (client.color !== currentTurnColor) return;
-      room.turnIdx = (room.turnIdx + 1) % room.colors.length;
+      if (client.color !== currentTurnColor && !room.finishedColors.includes(currentTurnColor)) return;
+      let nextIdx = room.turnIdx;
+      for (let i = 0; i < room.colors.length; i++) {
+        nextIdx = (nextIdx + 1) % room.colors.length;
+        if (!room.finishedColors.includes(room.colors[nextIdx])) break;
+      }
+      room.turnIdx = nextIdx;
       const nextColor = room.colors[room.turnIdx];
-      broadcastToRoom(
-        room,
-        {
+      for (const p of room.players) {
+        safeSend(p.ws, {
           type: "turn_passed",
           nextColor,
           turnIdx: room.turnIdx,
-        },
-        client.id
-      );
+          finishedColors: [...room.finishedColors],
+        });
+      }
       return;
     }
 
