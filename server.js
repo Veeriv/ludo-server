@@ -30,6 +30,12 @@ function broadcastToRoom(room, obj, excludeClientId = null) {
   }
 }
 
+function broadcastAllToRoom(room, obj) {
+  for (const player of room.players) {
+    safeSend(player.ws, obj);
+  }
+}
+
 function getQueueKey(playerCount, entryCoins) {
   return `${playerCount}_${entryCoins}`;
 }
@@ -151,24 +157,40 @@ function removeFromRoom(client) {
     const leftColor = room.players[idx].color;
     room.players.splice(idx, 1);
 
+    room.finishedColors = room.finishedColors.filter((c) => c !== leftColor);
+
     const activeIdx = room.colors.indexOf(leftColor);
     if (activeIdx !== -1) {
       room.colors.splice(activeIdx, 1);
       if (room.colors.length > 0) {
         room.turnIdx = room.turnIdx % room.colors.length;
+        for (let i = 0; i < room.colors.length; i++) {
+          if (!room.finishedColors.includes(room.colors[room.turnIdx])) break;
+          room.turnIdx = (room.turnIdx + 1) % room.colors.length;
+        }
       } else {
         room.turnIdx = 0;
       }
     }
-    room.finishedColors = room.finishedColors.filter((c) => c !== leftColor);
 
-    broadcastToRoom(room, {
+    broadcastAllToRoom(room, {
       type: "player_left",
       color: leftColor,
       nextColor: room.colors[room.turnIdx] || "",
       turnIdx: room.turnIdx,
       finishedColors: [...room.finishedColors],
     });
+
+    const unfinished = room.colors.filter((c) => !room.finishedColors.includes(c));
+    if (room.colors.length === 1 || unfinished.length <= 1) {
+      const rankings = [...room.finishedColors, ...unfinished];
+      broadcastAllToRoom(room, {
+        type: "match_rankings_sync",
+        finishedColors: [...room.finishedColors],
+        rankings,
+        matchOver: true,
+      });
+    }
   }
 
   if (room.players.length === 0) {
@@ -447,37 +469,34 @@ wss.on("connection", (ws) => {
       const requiredFinishers = Math.max(1, room.colors.length - 1);
       const unfinished = room.colors.filter((c) => !room.finishedColors.includes(c));
       const matchOver = room.finishedColors.length >= requiredFinishers || unfinished.length <= 1;
-      const rankings = matchOver ? [...room.finishedColors, ...unfinished] : [...room.finishedColors];
+      const rankings = matchOver
+        ? [...room.finishedColors, ...unfinished]
+        : [...room.finishedColors];
 
       let nextIdx = room.turnIdx;
-      if (currentTurnColor === col) {
-        for (let i = 0; i < room.colors.length; i++) {
-          nextIdx = (nextIdx + 1) % room.colors.length;
-          if (!room.finishedColors.includes(room.colors[nextIdx])) break;
-        }
-        room.turnIdx = nextIdx;
+      for (let i = 0; i < room.colors.length; i++) {
+        nextIdx = (nextIdx + 1) % room.colors.length;
+        if (!room.finishedColors.includes(room.colors[nextIdx])) break;
       }
+      room.turnIdx = nextIdx;
+      const nextColor = room.colors[room.turnIdx] || "";
 
-      const payload = {
+      broadcastAllToRoom(room, {
         type: "room_finish_state",
         finishedColors: [...room.finishedColors],
         turnIdx: room.turnIdx,
-        currentTurnColor: room.colors[room.turnIdx] || "",
+        currentTurnColor: nextColor,
         matchOver,
         rankings,
-      };
-      for (const p of room.players) {
-        safeSend(p.ws, payload);
-      }
+      });
+
       if (matchOver) {
-        const syncPayload = {
+        broadcastAllToRoom(room, {
           type: "match_rankings_sync",
-          rankings,
           finishedColors: [...room.finishedColors],
-        };
-        for (const p of room.players) {
-          safeSend(p.ws, syncPayload);
-        }
+          rankings,
+          matchOver: true,
+        });
       }
       return;
     }
@@ -513,14 +532,12 @@ wss.on("connection", (ws) => {
       }
       room.turnIdx = nextIdx;
       const nextColor = room.colors[room.turnIdx];
-      for (const p of room.players) {
-        safeSend(p.ws, {
-          type: "turn_passed",
-          nextColor,
-          turnIdx: room.turnIdx,
-          finishedColors: [...room.finishedColors],
-        });
-      }
+      broadcastAllToRoom(room, {
+        type: "turn_passed",
+        nextColor,
+        turnIdx: room.turnIdx,
+        finishedColors: [...room.finishedColors],
+      });
       return;
     }
 
