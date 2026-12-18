@@ -225,6 +225,7 @@ function createActiveRoom(playersList, entryCoins) {
   const seats = {};
   const roomPlayers = [];
   const tokenSteps = {};
+  const startedForClientIds = new Set();
 
   for (let i = 0; i < playersList.length; i++) {
     const p = playersList[i];
@@ -256,17 +257,21 @@ function createActiveRoom(playersList, entryCoins) {
     tokenSteps,
     seats,
     players: roomPlayers,
+    startedForClientIds,
   };
   rooms.set(roomId, room);
 
   for (const p of roomPlayers) {
-    safeSend(p.ws, {
-      type: "match_found",
-      roomId,
-      yourColor: p.color,
-      colors: [...colors],
-      seats,
-    });
+    if (!room.startedForClientIds.has(p.id)) {
+      room.startedForClientIds.add(p.id);
+      safeSend(p.ws, {
+        type: "match_found",
+        roomId,
+        yourColor: p.color,
+        colors: [...colors],
+        seats,
+      });
+    }
   }
 }
 
@@ -322,9 +327,15 @@ wss.on("connection", (ws) => {
         client.playerName = String(msg.playerName || client.playerName || "Player");
         room.players = room.players.filter((p) => p.color !== col);
         room.players.push(client);
-        if (!room.tokenSteps[col] && msg.tokenSteps && Array.isArray(msg.tokenSteps[col])) {
-          room.tokenSteps[col] = msg.tokenSteps[col];
+        room.startedForClientIds.add(client.id);
+
+        // Keep authoritative server tokenSteps for all existing colors
+        for (const existingCol of room.colors) {
+          if (!Array.isArray(room.tokenSteps[existingCol]) || room.tokenSteps[existingCol].length !== 4) {
+            room.tokenSteps[existingCol] = [-1, -1, -1, -1];
+          }
         }
+
         const currentTurnColor = room.colors[room.turnIdx % room.colors.length] || col;
         safeSend(ws, {
           type: "match_reconnected",
@@ -505,6 +516,11 @@ wss.on("connection", (ws) => {
       return;
     }
 
+    if (type === "player_left") {
+      removeFromRoom(client, true);
+      return;
+    }
+
     if (room.matchOver) {
       return;
     }
@@ -597,11 +613,6 @@ wss.on("connection", (ws) => {
 
     if (type === "token_swapped") {
       broadcastToRoom(room, msg, client.id);
-      return;
-    }
-
-    if (type === "player_left") {
-      removeFromRoom(client, true);
       return;
     }
   });
