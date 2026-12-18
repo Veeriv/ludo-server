@@ -143,7 +143,7 @@ function removeFromQueues(client) {
   return idx !== -1;
 }
 
-function removeFromRoom(client) {
+function removeFromRoom(client, excludeSelf = false) {
   if (!client.roomId) return;
   const room = rooms.get(client.roomId);
   if (!room) {
@@ -153,10 +153,12 @@ function removeFromRoom(client) {
   }
 
   const idx = room.players.findIndex((p) => p.id === client.id);
+  const leftColor = idx !== -1 ? room.players[idx].color : client.color;
   if (idx !== -1) {
-    const leftColor = room.players[idx].color;
     room.players.splice(idx, 1);
+  }
 
+  if (leftColor) {
     room.finishedColors = room.finishedColors.filter((c) => c !== leftColor);
 
     const activeIdx = room.colors.indexOf(leftColor);
@@ -173,23 +175,35 @@ function removeFromRoom(client) {
       }
     }
 
-    broadcastAllToRoom(room, {
+    const leftPayload = {
       type: "player_left",
       color: leftColor,
       nextColor: room.colors[room.turnIdx] || "",
       turnIdx: room.turnIdx,
       finishedColors: [...room.finishedColors],
-    });
+    };
+
+    if (excludeSelf) {
+      broadcastToRoom(room, leftPayload, client.id);
+    } else {
+      broadcastAllToRoom(room, leftPayload);
+    }
 
     const unfinished = room.colors.filter((c) => !room.finishedColors.includes(c));
-    if (room.colors.length === 1 || unfinished.length <= 1) {
+    if (!room.matchOver && (room.colors.length === 1 || unfinished.length <= 1)) {
+      room.matchOver = true;
       const rankings = [...room.finishedColors, ...unfinished];
-      broadcastAllToRoom(room, {
+      const syncPayload = {
         type: "match_rankings_sync",
         finishedColors: [...room.finishedColors],
         rankings,
         matchOver: true,
-      });
+      };
+      if (excludeSelf) {
+        broadcastToRoom(room, syncPayload, client.id);
+      } else {
+        broadcastAllToRoom(room, syncPayload);
+      }
     }
   }
 
@@ -238,6 +252,7 @@ function createActiveRoom(playersList, entryCoins) {
     colors: [...colors],
     turnIdx: 0,
     finishedColors: [],
+    matchOver: false,
     tokenSteps,
     seats,
     players: roomPlayers,
@@ -307,8 +322,8 @@ wss.on("connection", (ws) => {
         client.playerName = String(msg.playerName || client.playerName || "Player");
         room.players = room.players.filter((p) => p.color !== col);
         room.players.push(client);
-        if (msg.tokenSteps && typeof msg.tokenSteps === "object") {
-          room.tokenSteps = msg.tokenSteps;
+        if (!room.tokenSteps[col] && msg.tokenSteps && Array.isArray(msg.tokenSteps[col])) {
+          room.tokenSteps[col] = msg.tokenSteps[col];
         }
         const currentTurnColor = room.colors[room.turnIdx % room.colors.length] || col;
         safeSend(ws, {
@@ -319,6 +334,7 @@ wss.on("connection", (ws) => {
           currentTurnColor,
           turnIdx: room.turnIdx,
           finishedColors: [...room.finishedColors],
+          matchOver: room.matchOver,
         });
       }
       return;
@@ -326,7 +342,7 @@ wss.on("connection", (ws) => {
 
     if (type === "create_friend_room") {
       removeFromQueues(client);
-      removeFromRoom(client);
+      removeFromRoom(client, false);
       leaveFriendRoom(client, false);
 
       client.playerName = String(msg.playerName || "Player").trim() || "Player";
@@ -363,7 +379,7 @@ wss.on("connection", (ws) => {
 
     if (type === "join_friend_room") {
       removeFromQueues(client);
-      removeFromRoom(client);
+      removeFromRoom(client, false);
       leaveFriendRoom(client, false);
 
       const code = String(msg.roomCode || "").trim().toUpperCase();
@@ -414,7 +430,7 @@ wss.on("connection", (ws) => {
 
     if (type === "find_match") {
       removeFromQueues(client);
-      removeFromRoom(client);
+      removeFromRoom(client, false);
       leaveFriendRoom(client, false);
 
       const playerCount = Number(msg.playerCount) === 4 ? 4 : 2;
@@ -450,7 +466,7 @@ wss.on("connection", (ws) => {
         leaveFriendRoom(client, false);
       }
       if (client.roomId) {
-        removeFromRoom(client);
+        removeFromRoom(client, false);
       }
       return;
     }
@@ -458,6 +474,40 @@ wss.on("connection", (ws) => {
     if (!client.roomId) return;
     const room = rooms.get(client.roomId);
     if (!room || room.colors.length === 0) return;
+
+    if (type === "chat_message") {
+      const text = String(msg.text || "").trim();
+      if (!text) return;
+      broadcastToRoom(
+        room,
+        {
+          type: "chat_message",
+          fromName: client.playerName,
+          fromColor: client.color,
+          text,
+        },
+        client.id
+      );
+      return;
+    }
+
+    if (type === "quick_chat" || type === "quick_emoji") {
+      broadcastToRoom(
+        room,
+        {
+          type,
+          text: String(msg.text || ""),
+          emoji: String(msg.emoji || ""),
+          targetColor: client.color,
+        },
+        client.id
+      );
+      return;
+    }
+
+    if (room.matchOver) {
+      return;
+    }
 
     const currentTurnColor = room.colors[room.turnIdx % room.colors.length];
 
@@ -469,6 +519,7 @@ wss.on("connection", (ws) => {
       const requiredFinishers = Math.max(1, room.colors.length - 1);
       const unfinished = room.colors.filter((c) => !room.finishedColors.includes(c));
       const matchOver = room.finishedColors.length >= requiredFinishers || unfinished.length <= 1;
+      room.matchOver = matchOver;
       const rankings = matchOver
         ? [...room.finishedColors, ...unfinished]
         : [...room.finishedColors];
@@ -519,6 +570,9 @@ wss.on("connection", (ws) => {
 
     if (type === "dice_rolled" || type === "token_moved") {
       if (client.color !== currentTurnColor) return;
+      if (Array.isArray(msg.tokenSteps) && msg.tokenSteps.length === 4) {
+        room.tokenSteps[client.color] = msg.tokenSteps;
+      }
       broadcastToRoom(room, { ...msg, color: client.color }, client.id);
       return;
     }
@@ -546,38 +600,8 @@ wss.on("connection", (ws) => {
       return;
     }
 
-    if (type === "chat_message") {
-      const text = String(msg.text || "").trim();
-      if (!text) return;
-      broadcastToRoom(
-        room,
-        {
-          type: "chat_message",
-          fromName: client.playerName,
-          fromColor: client.color,
-          text,
-        },
-        client.id
-      );
-      return;
-    }
-
-    if (type === "quick_chat" || type === "quick_emoji") {
-      broadcastToRoom(
-        room,
-        {
-          type,
-          text: String(msg.text || ""),
-          emoji: String(msg.emoji || ""),
-          targetColor: client.color,
-        },
-        client.id
-      );
-      return;
-    }
-
     if (type === "player_left") {
-      removeFromRoom(client);
+      removeFromRoom(client, true);
       return;
     }
   });
@@ -585,13 +609,13 @@ wss.on("connection", (ws) => {
   ws.on("close", () => {
     removeFromQueues(client);
     leaveFriendRoom(client, true);
-    removeFromRoom(client);
+    removeFromRoom(client, false);
   });
 
   ws.on("error", () => {
     removeFromQueues(client);
     leaveFriendRoom(client, true);
-    removeFromRoom(client);
+    removeFromRoom(client, false);
   });
 });
 
